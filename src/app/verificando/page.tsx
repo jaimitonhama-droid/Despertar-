@@ -85,7 +85,7 @@ function VerificandoConteudo() {
   > = {
     aguardando: {
       titulo: "Confirmação enviada para o M-Pesa",
-      desc: "Um pedido de 25 MT foi enviado para o teu número Vodacom. Digita o teu PIN do M-Pesa no ecrã para desbloquear.",
+      desc: "Um pedido de 10 MT foi enviado para o teu número Vodacom. Digita o teu PIN do M-Pesa no ecrã para desbloquear.",
       cor: "#E60000",
     },
     processando: {
@@ -95,7 +95,7 @@ function VerificandoConteudo() {
     },
     confirmado: {
       titulo: "Pagamento Confirmado!",
-      desc: "Recebemos o teu pagamento de 25 MT com sucesso. A abrir o teu plano...",
+      desc: "Recebemos o teu pagamento de 10 MT com sucesso. A abrir o teu plano...",
       cor: "#10B981",
     },
     recusado: {
@@ -283,7 +283,7 @@ function VerificandoConteudo() {
                 }}
               >
                 <div>1. Olhe para a tela do seu celular Vodacom.</div>
-                <div>2. Aceite o pedido de 25 MT do M-Pesa.</div>
+                <div>2. Aceite o pedido de 10 MT do M-Pesa.</div>
                 <div>3. Digite o seu código PIN do M-Pesa.</div>
               </div>
             </div>

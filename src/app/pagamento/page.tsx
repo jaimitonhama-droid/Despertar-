@@ -7,9 +7,10 @@ import { CATEGORIAS } from "@/data/engine";
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 
+const VALOR_PLANO_MT = 10;
+
 function normalizarNumeroVodacom(raw: string): string {
   const apenasDigitos = raw.replace(/\D/g, "");
-  // Se colar com prefixo +258 ou 258 (ex: 258841234567), remove o 258 inicial
   if (apenasDigitos.startsWith("258") && apenasDigitos.length > 9) {
     return apenasDigitos.slice(3, 12);
   }
@@ -20,12 +21,12 @@ export default function PagamentoPage() {
   const router = useRouter();
   const [categoriaId, setCategoriaId] = useState("");
   const [telefone, setTelefone] = useState("");
+  const [focado, setFocado] = useState(false);
   const [estado, setEstado] = useState<"idle" | "processando" | "erro">("idle");
   const [erro, setErro] = useState("");
   const [segundos, setSegundos] = useState(594);
 
   useEffect(() => {
-    // Limpa imediatamente qualquer número salvo anteriormente no navegador por privacidade
     try {
       localStorage.removeItem("despertar_telefone");
     } catch {
@@ -76,19 +77,17 @@ export default function PagamentoPage() {
     try {
       const respostas = JSON.parse(sessionStorage.getItem("respostas") || "{}");
 
-      // Garante que o número nunca fica guardado no dispositivo
       try {
         localStorage.removeItem("despertar_telefone");
       } catch {
         // Ignora
       }
 
-      // Cria o pedido no Firestore sem armazenar o número no navegador do cliente
       const pedidoRef = await addDoc(collection(db, "pedidos"), {
         telefone: numeroLimpo,
         categoriaId,
         respostas,
-        valor: 25,
+        valor: VALOR_PLANO_MT,
         moeda: "MT",
         metodo: "m-pesa",
         estado: "aguardando",
@@ -101,7 +100,7 @@ export default function PagamentoPage() {
         body: JSON.stringify({
           pedidoId: pedidoRef.id,
           telefone: numeroLimpo,
-          valor: 25,
+          valor: VALOR_PLANO_MT,
           metodo: "m-pesa",
         }),
       });
@@ -111,11 +110,9 @@ export default function PagamentoPage() {
         throw new Error(data.mensagem || "Erro ao conectar ao M-Pesa.");
       }
 
-      // Guarda apenas o ID do pedido (sem número de telefone) para o resultado
       sessionStorage.setItem("pedidoId", pedidoRef.id);
       localStorage.setItem("despertar_ultimo_pedido", pedidoRef.id);
 
-      // Limpa o campo imediatamente antes de navegar
       setTelefone("");
       router.push(`/verificando?pedido=${pedidoRef.id}`);
     } catch (err: unknown) {
@@ -140,17 +137,17 @@ export default function PagamentoPage() {
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        padding: "14px 18px 20px",
+        padding: "16px 20px 22px",
         boxSizing: "border-box",
       }}
     >
-      {/* HEADER COMPACTO COM TIMER DISCRETO */}
+      {/* HEADER COMPACTO */}
       <header
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingBottom: "10px",
+          paddingBottom: "12px",
           borderBottom: "1px solid rgba(255,255,255,0.06)",
         }}
       >
@@ -188,39 +185,20 @@ export default function PagamentoPage() {
             fontWeight: 700,
           }}
         >
-          ⏳ Válido por {formatarTempo(segundos)}
+          ⏳ {formatarTempo(segundos)}
         </span>
       </header>
 
-      {/* BLOCO CENTRAL ULTRA-LIMPO */}
-      <div style={{ maxWidth: "400px", margin: "0 auto", width: "100%" }}>
-        {/* PROVA SOCIAL SUTIL */}
-        <div style={{ textAlign: "center", margin: "4px 0 8px" }}>
-          <span
-            style={{
-              fontSize: "11px",
-              color: "rgba(255,255,255,0.65)",
-              background: "rgba(255,255,255,0.04)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              padding: "3px 10px",
-              borderRadius: "100px",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "5px",
-            }}
-          >
-            <span>🔥</span> +1.480 jovens moçambicanos já iniciaram
-          </span>
-        </div>
-
-        {/* CARD COM CLAREZA TOTAL DO QUE ESTÁ A PAGAR */}
+      {/* BLOCO CENTRAL ULTRA-LIMPO (OPÇÃO 1) */}
+      <div style={{ maxWidth: "390px", margin: "0 auto", width: "100%" }}>
+        {/* CARD RESUMIDO: 1 TÍTULO + 3 BENEFÍCIOS CURTOS */}
         <div
           style={{
             background: "rgba(244,197,66,0.05)",
             border: "1px solid rgba(244,197,66,0.22)",
             borderRadius: "16px",
-            padding: "13px 15px",
-            marginBottom: "12px",
+            padding: "16px",
+            marginBottom: "14px",
           }}
         >
           <div
@@ -228,146 +206,70 @@ export default function PagamentoPage() {
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              marginBottom: "4px",
+              marginBottom: "12px",
             }}
           >
-            <span
+            <h2
               style={{
-                fontSize: "10px",
-                color: "#F4C542",
+                fontSize: "15px",
                 fontWeight: 800,
-                letterSpacing: "1px",
-                textTransform: "uppercase",
+                margin: 0,
+                lineHeight: 1.3,
+                color: "white",
               }}
             >
-              🔒 O QUE VAIS RECEBER POR 25 MT:
-            </span>
-            <span style={{ fontSize: "14px" }}>{catInfo?.emoji}</span>
+              🔒 Plano de 7 Dias: {catInfo?.titulo}
+            </h2>
+            <span style={{ fontSize: "16px" }}>{catInfo?.emoji}</span>
           </div>
 
-          <h2
-            style={{
-              fontSize: "15px",
-              fontWeight: 900,
-              margin: "0 0 10px",
-              lineHeight: 1.25,
-            }}
-          >
-            Plano Pessoal de 7 Dias: {catInfo?.titulo}
-          </h2>
-
-          {/* LISTA CLARA E OBJETIVA DOS ENTREGÁVEIS */}
           <div
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: "6px",
-              marginBottom: "10px",
+              gap: "8px",
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "8px",
-                fontSize: "11px",
-                lineHeight: 1.4,
-                color: "rgba(255,255,255,0.9)",
-              }}
-            >
-              <span style={{ color: "#10B981", fontWeight: 900 }}>✓</span>
-              <span>
-                <strong>Diagnóstico Real:</strong> Análise das tuas 7 respostas
-                revelando onde a mente falha.
-              </span>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "8px",
-                fontSize: "11px",
-                lineHeight: 1.4,
-                color: "rgba(255,255,255,0.9)",
-              }}
-            >
-              <span style={{ color: "#10B981", fontWeight: 900 }}>✓</span>
-              <span>
-                <strong>Roteiro dos 7 Dias:</strong> Tarefas diárias práticas do
-                Dia 1 ao 7 para quebrar o hábito.
-              </span>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "8px",
-                fontSize: "11px",
-                lineHeight: 1.4,
-                color: "rgba(255,255,255,0.9)",
-              }}
-            >
-              <span style={{ color: "#10B981", fontWeight: 900 }}>✓</span>
-              <span>
-                <strong>Regra de Emergência:</strong> O que fazer no minuto
-                exato em que a vontade bater forte.
-              </span>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "8px",
-                fontSize: "11px",
-                lineHeight: 1.4,
-                color: "rgba(255,255,255,0.9)",
-              }}
-            >
-              <span style={{ color: "#10B981", fontWeight: 900 }}>✓</span>
-              <span>
-                <strong>Acesso Imediato:</strong> Desbloqueio direto neste
-                ecrã + cópia para o teu WhatsApp.
-              </span>
-            </div>
-          </div>
-
-          {/* PORQUÊ 25 MT */}
-          <div
-            style={{
-              background: "rgba(255,255,255,0.04)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              borderRadius: "10px",
-              padding: "7px 10px",
-              fontSize: "10px",
-              color: "rgba(255,255,255,0.7)",
-              lineHeight: 1.4,
-            }}
-          >
-            💡 <strong style={{ color: "#F4C542" }}>Porquê 25 MT?</strong> Taxa
-            única simbólica para manter a plataforma online e garantir o teu
-            compromisso real de mudança.
+            {[
+              "Diagnóstico das tuas 7 respostas",
+              "Tarefas práticas (Dia 1 ao 7)",
+              "Acesso imediato + envio p/ WhatsApp",
+            ].map((item) => (
+              <div
+                key={item}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontSize: "12.5px",
+                  color: "rgba(255,255,255,0.88)",
+                }}
+              >
+                <span style={{ color: "#10B981", fontWeight: 900 }}>✓</span>
+                <span>{item}</span>
+              </div>
+            ))}
           </div>
         </div>
 
-        {/* FORMULÁRIO SEM AUTOPREENCHIMENTO */}
+        {/* FORMULÁRIO M-PESA LIMPO */}
         <form autoComplete="off" onSubmit={handlePagar}>
-          {/* ÁREA DE PAGAMENTO M-PESA */}
           <div
             style={{
               background: "rgba(255,255,255,0.03)",
               border: "1px solid rgba(255,255,255,0.08)",
               borderRadius: "16px",
-              padding: "14px 16px",
-              marginBottom: "12px",
+              padding: "16px",
+              marginBottom: "14px",
             }}
           >
-            {/* LOGO M-PESA + VALOR 25 MT */}
+            {/* LOGO M-PESA + PREÇO 10 MT */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                marginBottom: "10px",
+                marginBottom: "14px",
               }}
             >
               <div
@@ -408,58 +310,60 @@ export default function PagamentoPage() {
                   </span>
                 </div>
               </div>
-              <div style={{ textAlign: "right" }}>
-                <span
-                  style={{
-                    fontSize: "9px",
-                    color: "#10B981",
-                    fontWeight: 700,
-                    display: "block",
-                    textTransform: "uppercase",
-                  }}
-                >
-                  Taxa Única
-                </span>
-                <span
-                  style={{
-                    fontSize: "24px",
-                    fontWeight: 900,
-                    color: "#F4C542",
-                    lineHeight: 1,
-                  }}
-                >
-                  25 MT
-                </span>
-              </div>
+              <span
+                style={{
+                  fontSize: "24px",
+                  fontWeight: 900,
+                  color: "#F4C542",
+                  lineHeight: 1,
+                }}
+              >
+                {VALOR_PLANO_MT} MT
+              </span>
             </div>
 
-            {/* INPUT DO NÚMERO M-PESA (NUNCA SALVO OU PREENCHIDO SOZINHO) */}
+            {/* INPUT COM ESPAÇAMENTO LIMPO ENTRE +258 E NÚMERO */}
             <label
               htmlFor="mpesa_numero_sessao"
               style={{
                 display: "block",
-                fontSize: "11px",
+                fontSize: "11.5px",
                 fontWeight: 700,
-                color: "rgba(255,255,255,0.7)",
-                marginBottom: "5px",
+                color: "rgba(255,255,255,0.72)",
+                marginBottom: "7px",
               }}
             >
-              Digita o teu número M-Pesa:
+              Número M-Pesa (Vodacom):
             </label>
-            <div style={{ position: "relative" }}>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                background: "rgba(255,255,255,0.06)",
+                border: focado
+                  ? "1.5px solid #E60000"
+                  : "1.5px solid rgba(255,255,255,0.14)",
+                borderRadius: "12px",
+                padding: "0 12px 0 14px",
+                transition: "border-color 0.15s",
+              }}
+            >
               <span
                 style={{
-                  position: "absolute",
-                  left: "14px",
-                  top: "50%",
-                  transform: "translateY(-50%)",
                   fontSize: "14px",
                   fontWeight: 800,
                   color: "#E60000",
+                  paddingRight: "12px",
+                  marginRight: "12px",
+                  borderRight: "1px solid rgba(255,255,255,0.14)",
+                  lineHeight: "22px",
+                  flexShrink: 0,
                 }}
               >
                 +258
               </span>
+
               <input
                 id="mpesa_numero_sessao"
                 name="mpesa_numero_sessao"
@@ -476,38 +380,29 @@ export default function PagamentoPage() {
                   setTelefone(normalizarNumeroVodacom(e.target.value));
                   if (erro) setErro("");
                 }}
+                onFocus={() => setFocado(true)}
+                onBlur={() => setFocado(false)}
                 placeholder="84XXXXXXX ou 85XXXXXXX"
                 style={{
-                  width: "100%",
-                  background: "rgba(255,255,255,0.06)",
-                  border: "1.5px solid rgba(255,255,255,0.14)",
-                  borderRadius: "12px",
-                  padding: "13px 38px 13px 56px",
+                  flex: 1,
+                  minWidth: 0,
+                  background: "transparent",
+                  border: "none",
+                  padding: "13px 0",
                   color: "white",
                   fontSize: "16px",
                   fontWeight: 700,
                   outline: "none",
                   fontFamily: "Inter, -apple-system, sans-serif",
-                  boxSizing: "border-box",
                 }}
-                onFocus={(e) =>
-                  ((e.target as HTMLInputElement).style.borderColor = "#E60000")
-                }
-                onBlur={(e) =>
-                  ((e.target as HTMLInputElement).style.borderColor =
-                    "rgba(255,255,255,0.14)")
-                }
               />
+
               {telefone.length > 0 && (
                 <button
                   type="button"
                   aria-label="Limpar número"
                   onClick={() => setTelefone("")}
                   style={{
-                    position: "absolute",
-                    right: "10px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
                     background: "rgba(255,255,255,0.12)",
                     border: "none",
                     borderRadius: "50%",
@@ -520,6 +415,8 @@ export default function PagamentoPage() {
                     alignItems: "center",
                     justifyContent: "center",
                     padding: 0,
+                    marginLeft: "8px",
+                    flexShrink: 0,
                   }}
                 >
                   ✕
@@ -527,21 +424,15 @@ export default function PagamentoPage() {
               )}
             </div>
 
-            {/* AVISO DE PRIVACIDADE ABSOLUTA */}
             <p
               style={{
-                fontSize: "10px",
-                color: "rgba(255,255,255,0.5)",
-                margin: "7px 0 0",
+                fontSize: "10.5px",
+                color: "rgba(255,255,255,0.48)",
+                margin: "8px 0 0",
                 textAlign: "center",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "4px",
               }}
             >
-              <span>🔒</span> 100% Discreto · O número não fica guardado neste
-              ecrã
+              🔒 100% sigiloso e anónimo
             </p>
           </div>
 
@@ -549,7 +440,7 @@ export default function PagamentoPage() {
           {erro && (
             <div
               style={{
-                marginBottom: "10px",
+                marginBottom: "12px",
                 padding: "10px 12px",
                 background: "rgba(239,68,68,0.1)",
                 border: "1px solid rgba(239,68,68,0.3)",
@@ -558,7 +449,7 @@ export default function PagamentoPage() {
             >
               <p
                 style={{
-                  fontSize: "11px",
+                  fontSize: "11.5px",
                   color: "#EF4444",
                   margin: 0,
                   textAlign: "center",
@@ -569,13 +460,13 @@ export default function PagamentoPage() {
             </div>
           )}
 
-          {/* BOTÃO PRINCIPAL DE PAGAMENTO */}
+          {/* BOTÃO PRINCIPAL */}
           <button
             type="submit"
             disabled={estado === "processando"}
             style={{
               width: "100%",
-              padding: "15px",
+              padding: "16px",
               borderRadius: "14px",
               border: "none",
               fontWeight: 900,
@@ -597,22 +488,21 @@ export default function PagamentoPage() {
           >
             {estado === "processando"
               ? "A contactar M-Pesa..."
-              : "DESBLOQUEAR PLANO POR 25 MT →"}
+              : `DESBLOQUEAR POR ${VALOR_PLANO_MT} MT →`}
           </button>
         </form>
       </div>
 
       {/* RODAPÉ MÍNIMO */}
-      <footer style={{ textAlign: "center", paddingTop: "6px" }}>
+      <footer style={{ textAlign: "center", paddingTop: "8px" }}>
         <p
           style={{
-            fontSize: "9.5px",
+            fontSize: "10px",
             color: "rgba(255,255,255,0.3)",
             margin: 0,
           }}
         >
-          🔒 Pagamento Seguro Vodacom M-Pesa · Sem necessidade de cadastro ·
-          Acesso Imediato
+          🔒 Pagamento Seguro M-Pesa · Sem necessidade de cadastro
         </p>
       </footer>
     </main>

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { atualizarPedidoFirestore } from "@/lib/firestore-rest";
 
+const VALOR_PLANO_MT = 10;
+
 interface IniciarPagamentoBody {
   pedidoId?: string;
   telefone?: string;
@@ -31,7 +33,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (valor !== 25) {
+    if (valor !== VALOR_PLANO_MT) {
       return NextResponse.json(
         { sucesso: false, mensagem: "Valor inválido." },
         { status: 400 }
@@ -81,7 +83,7 @@ export async function POST(req: NextRequest) {
       },
       body: JSON.stringify({
         wallet_id: ZUMBOPAY_WALLET_ID,
-        amount: 25,
+        amount: VALOR_PLANO_MT,
         msisdn,
         customer_name: "Cliente Despertar",
         source_id: pedidoId,
