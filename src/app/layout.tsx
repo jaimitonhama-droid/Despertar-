@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { AuthProvider } from "@/contexts/AuthContext";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -35,15 +34,18 @@ export default function RootLayout({
 }) {
   return (
     <html lang="pt" style={{ backgroundColor: "#0A0F1E" }}>
-      <body className={`${inter.variable} antialiased`} style={{
-        backgroundColor: "#0A0F1E",
-        color: "white",
-        margin: 0,
-        padding: 0,
-        WebkitFontSmoothing: "antialiased",
-        overflowX: "hidden",
-      }}>
-        <AuthProvider>{children}</AuthProvider>
+      <body
+        className={`${inter.variable} antialiased`}
+        style={{
+          backgroundColor: "#0A0F1E",
+          color: "white",
+          margin: 0,
+          padding: 0,
+          WebkitFontSmoothing: "antialiased",
+          overflowX: "hidden",
+        }}
+      >
+        {children}
       </body>
     </html>
   );

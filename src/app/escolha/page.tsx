@@ -7,6 +7,12 @@ export default function EscolhaPage() {
   const router = useRouter();
 
   const handleEscolha = (categoriaId: string) => {
+    try {
+      localStorage.removeItem("despertar_telefone");
+    } catch {
+      // Ignora
+    }
+    sessionStorage.removeItem("completado");
     sessionStorage.setItem("categoriaId", categoriaId);
     sessionStorage.setItem("respostas", JSON.stringify({}));
     sessionStorage.setItem("perguntaActual", "1");

@@ -1,15 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
-import { atualizarPedidoFirestore, criarResultadoFirestore } from "@/lib/firestore-rest";
+import {
+  atualizarPedidoFirestore,
+  criarResultadoFirestore,
+} from "@/lib/firestore-rest";
 import crypto from "crypto";
+
+interface ZumboPayWebhookData {
+  id?: string;
+  transaction_id?: string;
+  source_id?: string;
+  reference?: string;
+  status?: string;
+  failure_reason?: string;
+}
+
+interface ZumboPayWebhookPayload {
+  event?: string;
+  type?: string;
+  source_id?: string;
+  reference?: string;
+  data?: ZumboPayWebhookData;
+}
 
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
-    let body: any = {};
+    let body: ZumboPayWebhookPayload = {};
     try {
-      body = JSON.parse(rawBody);
+      body = JSON.parse(rawBody) as ZumboPayWebhookPayload;
     } catch {
-      return NextResponse.json({ erro: "Payload JSON inválido." }, { status: 400 });
+      return NextResponse.json(
+        { erro: "Payload JSON inválido." },
+        { status: 400 }
+      );
     }
 
     const secret =
@@ -17,10 +40,11 @@ export async function POST(req: NextRequest) {
       process.env.GATEWAY_WEBHOOK_SECRET ||
       "whsec_a8de5d399b8f536754b5a2399fab43dfccca21dfd2671d0f";
 
-    // Validação de assinatura HMAC da ZumboPay
+    // Validação de assinatura HMAC da ZumboPay quando o cabeçalho é enviado
     if (secret) {
       const signatureHeader =
         req.headers.get("x-zumbopay-signature") ||
+        req.headers.get("x-webhook-signature") ||
         req.headers.get("x-signature") ||
         "";
 
@@ -39,18 +63,26 @@ export async function POST(req: NextRequest) {
             sigBuffer.length !== expBuffer.length ||
             !crypto.timingSafeEqual(sigBuffer, expBuffer)
           ) {
-            console.warn("[DESPERTAR Webhook] Assinatura HMAC inválida recebida.");
-            return NextResponse.json({ erro: "Assinatura inválida." }, { status: 401 });
+            console.warn(
+              "[DESPERTAR Webhook] Assinatura HMAC inválida recebida."
+            );
+            return NextResponse.json(
+              { erro: "Assinatura inválida." },
+              { status: 401 }
+            );
           }
         } catch (sigErr) {
-          console.warn("[DESPERTAR Webhook] Erro ao comparar assinaturas:", sigErr);
+          console.warn(
+            "[DESPERTAR Webhook] Erro ao comparar assinaturas:",
+            sigErr
+          );
         }
       }
     }
 
     // Extrai evento e dados (ZumboPay envia { event: "payment.succeeded", data: {...} })
     const event = body.event || body.type || "";
-    const data = body.data || body;
+    const data: ZumboPayWebhookData = body.data || body;
 
     // Identifica o ID do pedido que foi enviado em source_id ou reference
     const pedidoId =
@@ -60,26 +92,27 @@ export async function POST(req: NextRequest) {
       body.reference;
 
     if (!pedidoId) {
-      console.warn("[DESPERTAR Webhook] Evento recebido sem pedidoId:", body);
+      console.warn("[DESPERTAR Webhook] Evento recebido sem pedidoId.");
       return NextResponse.json({ recebido: true, nota: "Sem pedidoId" });
     }
 
-    // Determina se o pagamento teve sucesso ou falhou
+    const statusUpper = data.status?.toUpperCase() || "";
     const isSuccess =
       event === "payment.succeeded" ||
       event === "charge.succeeded" ||
-      data.status === "succeeded" ||
-      data.status === "SUCCESS" ||
-      data.status === "COMPLETED";
+      statusUpper === "SUCCEEDED" ||
+      statusUpper === "SUCCESS" ||
+      statusUpper === "COMPLETED";
 
     const isFailed =
       event === "payment.failed" ||
-      data.status === "failed" ||
-      data.status === "FAILED" ||
-      data.status === "CANCELLED";
+      statusUpper === "FAILED" ||
+      statusUpper === "CANCELLED" ||
+      statusUpper === "EXPIRED";
 
     if (isSuccess) {
-      const transacaoId = data.id || data.transaction_id || `TX-${Date.now()}`;
+      const transacaoId =
+        data.id || data.transaction_id || `TX-${Date.now()}`;
 
       // Atualiza o pedido no Firestore para "confirmado"
       await atualizarPedidoFirestore(pedidoId, {
@@ -89,27 +122,35 @@ export async function POST(req: NextRequest) {
         atualizadoEm: new Date().toISOString(),
       });
 
-      // Cria o resultado para desbloqueio imediato do plano de 7 dias
+      // Cria o resultado (apenas se ainda não existir) para desbloqueio imediato
       await criarResultadoFirestore(pedidoId, {
         pedidoId,
         diasConcluidos: [],
         geradoEm: new Date().toISOString(),
       });
 
-      console.log(`[DESPERTAR Webhook] Pagamento confirmado com sucesso para pedido: ${pedidoId}`);
+      console.log(
+        `[DESPERTAR Webhook] Pagamento confirmado para pedido: ${pedidoId}`
+      );
     } else if (isFailed) {
       await atualizarPedidoFirestore(pedidoId, {
         estado: "recusado",
-        motivoRecusa: data.failure_reason || "Transação não concluída no M-Pesa",
+        motivoRecusa:
+          data.failure_reason || "Transação não concluída no M-Pesa",
         atualizadoEm: new Date().toISOString(),
       });
-      console.log(`[DESPERTAR Webhook] Pagamento recusado para pedido: ${pedidoId}`);
+      console.log(
+        `[DESPERTAR Webhook] Pagamento recusado para pedido: ${pedidoId}`
+      );
     }
 
     return NextResponse.json({ recebido: true, status: "processado" });
   } catch (err) {
     console.error("[DESPERTAR Webhook] Erro ao processar callback:", err);
-    return NextResponse.json({ erro: "Erro interno no processamento." }, { status: 500 });
+    return NextResponse.json(
+      { erro: "Erro interno no processamento." },
+      { status: 500 }
+    );
   }
 }
 
