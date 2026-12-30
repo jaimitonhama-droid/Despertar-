@@ -13,17 +13,24 @@ function VerificandoConteudo() {
   const router = useRouter();
   const params = useSearchParams();
   const pedidoId = params.get("pedido");
+  const metodoParam = params.get("metodo") === "e-mola" ? "e-mola" : "m-pesa";
+
+  const [metodo, setMetodo] = useState<"m-pesa" | "e-mola">(metodoParam);
   const [estado, setEstado] = useState<EstadoPagamento>("aguardando");
   const [segundos, setSegundos] = useState(0);
   const [erroConexao, setErroConexao] = useState(false);
   const redirecionouRef = useRef(false);
+
+  const nomeMetodo = metodo === "e-mola" ? "e-Mola" : "M-Pesa";
+  const operadora = metodo === "e-mola" ? "Movitel" : "Vodacom";
+  const corMarca = metodo === "e-mola" ? "#F97316" : "#E60000";
 
   const handleEstado = useCallback(
     (novoEstado: EstadoPagamento) => {
       setEstado(novoEstado);
       if (novoEstado === "confirmado" && !redirecionouRef.current) {
         redirecionouRef.current = true;
-        setTimeout(() => router.replace(`/resultado?pedido=${pedidoId}`), 1000);
+        setTimeout(() => router.replace(`/resultado?pedido=${pedidoId}`), 900);
       }
     },
     [router, pedidoId]
@@ -51,6 +58,9 @@ function VerificandoConteudo() {
             sessionStorage.setItem("categoriaId", data.categoriaId);
             sessionStorage.setItem("completado", "true");
           }
+          if (data.metodo === "e-mola" || data.metodo === "m-pesa") {
+            setMetodo(data.metodo);
+          }
           handleEstado(data.estado as EstadoPagamento);
         }
       },
@@ -58,6 +68,24 @@ function VerificandoConteudo() {
         setErroConexao(true);
       }
     );
+
+    // Reconciliação periódica com a API (útil sobretudo para e-Mola NetShop)
+    const poll = setInterval(async () => {
+      if (redirecionouRef.current) return;
+      try {
+        const res = await fetch(
+          `/api/pagamento/estado?pedido=${encodeURIComponent(pedidoId)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as { estado?: EstadoPagamento };
+        if (json.estado) {
+          handleEstado(json.estado);
+        }
+      } catch {
+        // Continua à escuta no ciclo seguinte
+      }
+    }, 4000);
 
     const interval = setInterval(() => {
       setSegundos((s) => {
@@ -75,6 +103,7 @@ function VerificandoConteudo() {
 
     return () => {
       unsub();
+      clearInterval(poll);
       clearInterval(interval);
     };
   }, [pedidoId, router, handleEstado]);
@@ -84,12 +113,12 @@ function VerificandoConteudo() {
     { titulo: string; desc: string; cor: string }
   > = {
     aguardando: {
-      titulo: "Confirmação enviada para o M-Pesa",
-      desc: "Um pedido de 10 MT foi enviado para o teu número Vodacom. Digita o teu PIN do M-Pesa no ecrã para desbloquear.",
-      cor: "#E60000",
+      titulo: `Confirmação enviada para o ${nomeMetodo}`,
+      desc: `Um pedido de 10 MT foi enviado para o teu número ${operadora}. Digita o teu PIN do ${nomeMetodo} no ecrã para desbloquear.`,
+      cor: corMarca,
     },
     processando: {
-      titulo: "A validar com o M-Pesa...",
+      titulo: `A validar com o ${nomeMetodo}...`,
       desc: "Estamos a aguardar a confirmação da rede. Não feches esta página.",
       cor: "#F4C542",
     },
@@ -100,7 +129,7 @@ function VerificandoConteudo() {
     },
     recusado: {
       titulo: "Pagamento Cancelado",
-      desc: "A transação M-Pesa foi cancelada ou o PIN foi incorreto. Podes tentar novamente sem perder as tuas respostas.",
+      desc: `A transação ${nomeMetodo} foi cancelada ou o PIN foi incorreto. Podes tentar novamente sem perder as tuas respostas.`,
       cor: "#EF4444",
     },
     expirado: {
@@ -156,23 +185,30 @@ function VerificandoConteudo() {
         }}
       >
         <div style={{ maxWidth: "400px", width: "100%", textAlign: "center" }}>
-          {/* LOGO M-PESA */}
+          {/* LOGO M-PESA OU E-MOLA */}
           <div
             style={{
               display: "inline-block",
-              background: "#E60000",
+              background: metodo === "e-mola" ? "#FFFFFF" : "#E60000",
               borderRadius: "20px",
               padding: "10px",
-              boxShadow: "0 0 30px rgba(230,0,0,0.35)",
+              boxShadow:
+                metodo === "e-mola"
+                  ? "0 0 30px rgba(249,115,22,0.35)"
+                  : "0 0 30px rgba(230,0,0,0.35)",
               marginBottom: "20px",
             }}
           >
             <Image
-              src="/mpesa.png"
-              alt="M-Pesa"
+              src={metodo === "e-mola" ? "/emola.png" : "/mpesa.png"}
+              alt={nomeMetodo}
               width={72}
               height={72}
-              style={{ borderRadius: "12px", display: "block" }}
+              style={{
+                borderRadius: "12px",
+                display: "block",
+                objectFit: "contain",
+              }}
               priority
             />
           </div>
@@ -254,8 +290,14 @@ function VerificandoConteudo() {
           {(estado === "aguardando" || estado === "processando") && (
             <div
               style={{
-                background: "rgba(230,0,0,0.06)",
-                border: "1px solid rgba(230,0,0,0.2)",
+                background:
+                  metodo === "e-mola"
+                    ? "rgba(249,115,22,0.07)"
+                    : "rgba(230,0,0,0.06)",
+                border:
+                  metodo === "e-mola"
+                    ? "1px solid rgba(249,115,22,0.25)"
+                    : "1px solid rgba(230,0,0,0.2)",
                 borderRadius: "16px",
                 padding: "16px",
                 textAlign: "left",
@@ -264,7 +306,7 @@ function VerificandoConteudo() {
               <p
                 style={{
                   fontSize: "11px",
-                  color: "#E60000",
+                  color: corMarca,
                   fontWeight: 800,
                   letterSpacing: "1px",
                   textTransform: "uppercase",
@@ -282,9 +324,9 @@ function VerificandoConteudo() {
                   color: "rgba(255,255,255,0.85)",
                 }}
               >
-                <div>1. Olhe para a tela do seu celular Vodacom.</div>
-                <div>2. Aceite o pedido de 10 MT do M-Pesa.</div>
-                <div>3. Digite o seu código PIN do M-Pesa.</div>
+                <div>1. Olhe para a tela do seu celular {operadora}.</div>
+                <div>2. Aceite o pedido de 10 MT do {nomeMetodo}.</div>
+                <div>3. Digite o seu código PIN do {nomeMetodo}.</div>
               </div>
             </div>
           )}
@@ -297,14 +339,17 @@ function VerificandoConteudo() {
                 padding: "16px",
                 borderRadius: "14px",
                 border: "none",
-                background: "#E60000",
+                background: corMarca,
                 color: "#FFFFFF",
                 fontWeight: 800,
                 fontSize: "14px",
                 textTransform: "uppercase",
                 letterSpacing: "0.5px",
                 cursor: "pointer",
-                boxShadow: "0 0 25px rgba(230,0,0,0.35)",
+                boxShadow:
+                  metodo === "e-mola"
+                    ? "0 0 25px rgba(249,115,22,0.35)"
+                    : "0 0 25px rgba(230,0,0,0.35)",
               }}
             >
               Tentar Novamente

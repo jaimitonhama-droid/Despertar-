@@ -9,7 +9,52 @@ import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 
 const VALOR_PLANO_MT = 10;
 
-function normalizarNumeroVodacom(raw: string): string {
+type MetodoLocal = "m-pesa" | "e-mola";
+
+const METODO_CONFIG: Record<
+  MetodoLocal,
+  {
+    nome: string;
+    operadora: string;
+    cor: string;
+    corEscura: string;
+    sombra: string;
+    placeholder: string;
+    logoBg: string;
+    logoSrc: string;
+    erroPrefixo: string;
+    regex: RegExp;
+  }
+> = {
+  "m-pesa": {
+    nome: "M-Pesa",
+    operadora: "Vodacom",
+    cor: "#E60000",
+    corEscura: "#E60000",
+    sombra: "0 0 25px rgba(230,0,0,0.35)",
+    placeholder: "84XXXXXXX ou 85XXXXXXX",
+    logoBg: "#E60000",
+    logoSrc: "/mpesa.png",
+    erroPrefixo:
+      "Insere um número M-Pesa válido da Vodacom (9 dígitos iniciados por 84 ou 85).",
+    regex: /^(84|85)\d{7}$/,
+  },
+  "e-mola": {
+    nome: "e-Mola",
+    operadora: "Movitel",
+    cor: "#F97316",
+    corEscura: "#EA580C",
+    sombra: "0 0 25px rgba(249,115,22,0.35)",
+    placeholder: "86XXXXXXX ou 87XXXXXXX",
+    logoBg: "#FFFFFF",
+    logoSrc: "/emola.png",
+    erroPrefixo:
+      "Insere um número e-Mola válido da Movitel (9 dígitos iniciados por 86 ou 87).",
+    regex: /^(86|87)\d{7}$/,
+  },
+};
+
+function normalizarNumeroLocal(raw: string): string {
   const apenasDigitos = raw.replace(/\D/g, "");
   if (apenasDigitos.startsWith("258") && apenasDigitos.length > 9) {
     return apenasDigitos.slice(3, 12);
@@ -20,6 +65,7 @@ function normalizarNumeroVodacom(raw: string): string {
 export default function PagamentoPage() {
   const router = useRouter();
   const [categoriaId, setCategoriaId] = useState("");
+  const [metodo, setMetodo] = useState<MetodoLocal>("m-pesa");
   const [telefone, setTelefone] = useState("");
   const [focado, setFocado] = useState(false);
   const [estado, setEstado] = useState<"idle" | "processando" | "erro">("idle");
@@ -52,6 +98,7 @@ export default function PagamentoPage() {
   }, [router]);
 
   const catInfo = CATEGORIAS.find((c) => c.id === categoriaId);
+  const cfg = METODO_CONFIG[metodo];
 
   const formatarTempo = (totalSeg: number) => {
     const m = Math.floor(totalSeg / 60);
@@ -59,15 +106,31 @@ export default function PagamentoPage() {
     return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
 
+  const handleInputTelefone = (raw: string) => {
+    const num = normalizarNumeroLocal(raw);
+    setTelefone(num);
+    if (erro) setErro("");
+
+    // Deteta automaticamente Vodacom (84/85) vs Movitel (86/87)
+    if (num.startsWith("86") || num.startsWith("87")) {
+      setMetodo("e-mola");
+    } else if (num.startsWith("84") || num.startsWith("85")) {
+      setMetodo("m-pesa");
+    }
+  };
+
+  const handleSelecionarMetodo = (novoMetodo: MetodoLocal) => {
+    setMetodo(novoMetodo);
+    setErro("");
+  };
+
   const handlePagar = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (estado === "processando") return;
 
-    const numeroLimpo = normalizarNumeroVodacom(telefone);
-    if (!/^(84|85)\d{7}$/.test(numeroLimpo)) {
-      setErro(
-        "Insere um número M-Pesa válido da Vodacom (9 dígitos iniciados por 84 ou 85)."
-      );
+    const numeroLimpo = normalizarNumeroLocal(telefone);
+    if (!cfg.regex.test(numeroLimpo)) {
+      setErro(cfg.erroPrefixo);
       return;
     }
 
@@ -89,7 +152,7 @@ export default function PagamentoPage() {
         respostas,
         valor: VALOR_PLANO_MT,
         moeda: "MT",
-        metodo: "m-pesa",
+        metodo,
         estado: "aguardando",
         criadoEm: serverTimestamp(),
       });
@@ -101,25 +164,30 @@ export default function PagamentoPage() {
           pedidoId: pedidoRef.id,
           telefone: numeroLimpo,
           valor: VALOR_PLANO_MT,
-          metodo: "m-pesa",
+          metodo,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.mensagem || "Erro ao conectar ao M-Pesa.");
+        throw new Error(data.mensagem || `Erro ao conectar ao ${cfg.nome}.`);
       }
 
       sessionStorage.setItem("pedidoId", pedidoRef.id);
       localStorage.setItem("despertar_ultimo_pedido", pedidoRef.id);
-
       setTelefone("");
-      router.push(`/verificando?pedido=${pedidoRef.id}`);
+
+      if (data.pago) {
+        router.push(`/resultado?pedido=${pedidoRef.id}`);
+        return;
+      }
+
+      router.push(`/verificando?pedido=${pedidoRef.id}&metodo=${metodo}`);
     } catch (err: unknown) {
       const msg =
         err instanceof Error
           ? err.message
-          : "Erro inesperado ao conectar ao M-Pesa.";
+          : `Erro inesperado ao conectar ao ${cfg.nome}.`;
       setErro(msg);
       setEstado("idle");
     }
@@ -252,7 +320,7 @@ export default function PagamentoPage() {
           </div>
         </div>
 
-        {/* FORMULÁRIO M-PESA LIMPO */}
+        {/* FORMULÁRIO DE PAGAMENTO (M-PESA OU E-MOLA) */}
         <form autoComplete="off" onSubmit={handlePagar}>
           <div
             style={{
@@ -263,68 +331,98 @@ export default function PagamentoPage() {
               marginBottom: "14px",
             }}
           >
-            {/* LOGO M-PESA + PREÇO 10 MT */}
+            {/* SELETOR COMPACTO M-PESA / E-MOLA + PREÇO 10 MT */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                gap: "10px",
                 marginBottom: "14px",
               }}
             >
               <div
-                style={{ display: "flex", alignItems: "center", gap: "10px" }}
+                style={{
+                  display: "flex",
+                  gap: "6px",
+                  flex: 1,
+                }}
               >
-                <div
-                  style={{
-                    background: "#E60000",
-                    borderRadius: "10px",
-                    padding: "6px",
-                    display: "flex",
-                    boxShadow: "0 0 15px rgba(230,0,0,0.3)",
-                  }}
-                >
-                  <Image
-                    src="/mpesa.png"
-                    alt="M-Pesa"
-                    width={34}
-                    height={34}
-                    style={{ borderRadius: "6px" }}
-                  />
-                </div>
-                <div>
-                  <span
-                    style={{
-                      fontSize: "14px",
-                      fontWeight: 800,
-                      color: "white",
-                      display: "block",
-                    }}
-                  >
-                    M-Pesa
-                  </span>
-                  <span
-                    style={{ fontSize: "10px", color: "rgba(255,255,255,0.5)" }}
-                  >
-                    Vodacom Moçambique
-                  </span>
-                </div>
+                {(["m-pesa", "e-mola"] as MetodoLocal[]).map((idMetodo) => {
+                  const item = METODO_CONFIG[idMetodo];
+                  const ativo = metodo === idMetodo;
+                  return (
+                    <button
+                      key={idMetodo}
+                      type="button"
+                      onClick={() => handleSelecionarMetodo(idMetodo)}
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "7px",
+                        padding: "8px 10px",
+                        borderRadius: "12px",
+                        border: ativo
+                          ? `1.5px solid ${item.cor}`
+                          : "1.5px solid rgba(255,255,255,0.08)",
+                        background: ativo
+                          ? `${item.cor}22`
+                          : "rgba(255,255,255,0.03)",
+                        color: ativo ? "white" : "rgba(255,255,255,0.55)",
+                        cursor: "pointer",
+                        transition: "all 0.15s",
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: "24px",
+                          height: "24px",
+                          borderRadius: "6px",
+                          background: item.logoBg,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          padding: "2px",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Image
+                          src={item.logoSrc}
+                          alt={item.nome}
+                          width={20}
+                          height={20}
+                          style={{
+                            borderRadius: "4px",
+                            objectFit: "contain",
+                          }}
+                        />
+                      </span>
+                      <span style={{ fontSize: "12.5px", fontWeight: 800 }}>
+                        {item.nome}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+
               <span
                 style={{
-                  fontSize: "24px",
+                  fontSize: "22px",
                   fontWeight: 900,
                   color: "#F4C542",
                   lineHeight: 1,
+                  flexShrink: 0,
                 }}
               >
                 {VALOR_PLANO_MT} MT
               </span>
             </div>
 
-            {/* INPUT COM ESPAÇAMENTO LIMPO ENTRE +258 E NÚMERO */}
+            {/* INPUT DO NÚMERO COM ESPAÇAMENTO LIMPO */}
             <label
-              htmlFor="mpesa_numero_sessao"
+              htmlFor="pagamento_numero_sessao"
               style={{
                 display: "block",
                 fontSize: "11.5px",
@@ -333,7 +431,7 @@ export default function PagamentoPage() {
                 marginBottom: "7px",
               }}
             >
-              Número M-Pesa (Vodacom):
+              Número {cfg.nome} ({cfg.operadora}):
             </label>
 
             <div
@@ -342,7 +440,7 @@ export default function PagamentoPage() {
                 alignItems: "center",
                 background: "rgba(255,255,255,0.06)",
                 border: focado
-                  ? "1.5px solid #E60000"
+                  ? `1.5px solid ${cfg.cor}`
                   : "1.5px solid rgba(255,255,255,0.14)",
                 borderRadius: "12px",
                 padding: "0 12px 0 14px",
@@ -353,7 +451,7 @@ export default function PagamentoPage() {
                 style={{
                   fontSize: "14px",
                   fontWeight: 800,
-                  color: "#E60000",
+                  color: cfg.cor,
                   paddingRight: "12px",
                   marginRight: "12px",
                   borderRight: "1px solid rgba(255,255,255,0.14)",
@@ -365,8 +463,8 @@ export default function PagamentoPage() {
               </span>
 
               <input
-                id="mpesa_numero_sessao"
-                name="mpesa_numero_sessao"
+                id="pagamento_numero_sessao"
+                name="pagamento_numero_sessao"
                 type="tel"
                 inputMode="numeric"
                 autoComplete="off"
@@ -376,13 +474,10 @@ export default function PagamentoPage() {
                 data-lpignore="true"
                 data-1p-ignore="true"
                 value={telefone}
-                onChange={(e) => {
-                  setTelefone(normalizarNumeroVodacom(e.target.value));
-                  if (erro) setErro("");
-                }}
+                onChange={(e) => handleInputTelefone(e.target.value)}
                 onFocus={() => setFocado(true)}
                 onBlur={() => setFocado(false)}
-                placeholder="84XXXXXXX ou 85XXXXXXX"
+                placeholder={cfg.placeholder}
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -477,17 +572,14 @@ export default function PagamentoPage() {
               background:
                 estado === "processando"
                   ? "rgba(255,255,255,0.1)"
-                  : "#E60000",
+                  : cfg.corEscura,
               color: "#FFFFFF",
-              boxShadow:
-                estado === "processando"
-                  ? "none"
-                  : "0 0 25px rgba(230,0,0,0.35)",
+              boxShadow: estado === "processando" ? "none" : cfg.sombra,
               transition: "all 0.15s",
             }}
           >
             {estado === "processando"
-              ? "A contactar M-Pesa..."
+              ? `A contactar ${cfg.nome}...`
               : `DESBLOQUEAR POR ${VALOR_PLANO_MT} MT →`}
           </button>
         </form>
@@ -502,7 +594,7 @@ export default function PagamentoPage() {
             margin: 0,
           }}
         >
-          🔒 Pagamento Seguro M-Pesa · Sem necessidade de cadastro
+          🔒 M-Pesa e e-Mola · Sem necessidade de cadastro
         </p>
       </footer>
     </main>

@@ -1,12 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { atualizarPedidoFirestore } from "@/lib/firestore-rest";
-
-const VALOR_PLANO_MT = 10;
+import {
+  VALOR_PLANO_MT,
+  MetodoPagamento,
+  NetShopChargeResult,
+  getZumboPayConfig,
+  getNetShopConfig,
+  extrairNumeroLocal,
+  validarNumeroPorMetodo,
+  consultarCobrancaNetShop,
+  confirmarPedidoNoFirestore,
+  recusarPedidoNoFirestore,
+} from "@/lib/gateways";
 
 interface IniciarPagamentoBody {
   pedidoId?: string;
   telefone?: string;
   valor?: number;
+  metodo?: MetodoPagamento;
 }
 
 interface ZumboPayChargeResponse {
@@ -20,12 +31,168 @@ interface ZumboPayChargeResponse {
   };
 }
 
+function traduzirErroNetShop(data: NetShopChargeResult): string {
+  const motivo = data.failed_reason || data.detail || data.error || "";
+  if (motivo === "method_disabled") {
+    return "Este método de pagamento ainda não está ativo na carteira.";
+  }
+  if (motivo === "amount_below_minimum") {
+    return `O valor mínimo para pagamento é ${VALOR_PLANO_MT} MT.`;
+  }
+  if (motivo === "invalid_msisdn") {
+    return "Número de telemóvel inválido para esta operadora.";
+  }
+  return motivo || "Não foi possível enviar o pedido de PIN. Confirma o teu número.";
+}
+
+async function cobrarViaNetShop(
+  pedidoId: string,
+  localNum: string,
+  metodoApi: "emola" | "mpesa"
+): Promise<NextResponse> {
+  const cfg = getNetShopConfig();
+  const msisdn = `+258${localNum}`;
+  const nomeMetodo = metodoApi === "emola" ? "e-Mola" : "M-Pesa";
+
+  try {
+    const netshopRes = await fetch(`${cfg.baseUrl}/charges`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.apiKey}`,
+        "X-Wallet-ID": cfg.walletId,
+        "Idempotency-Key": pedidoId,
+      },
+      body: JSON.stringify({
+        amount: VALOR_PLANO_MT,
+        currency: "MZN",
+        method: metodoApi,
+        msisdn,
+        reference: pedidoId,
+        metadata: {
+          pedidoId,
+          canal: metodoApi,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const data = (await netshopRes
+      .json()
+      .catch(() => ({}))) as NetShopChargeResult;
+
+    const status = data.status?.toLowerCase();
+
+    if (!netshopRes.ok || status === "failed") {
+      const msg = traduzirErroNetShop(data);
+      await recusarPedidoNoFirestore(pedidoId, msg);
+      return NextResponse.json({ sucesso: false, mensagem: msg }, { status: 400 });
+    }
+
+    const chargeId = data.id || `NETSHOP-${Date.now()}`;
+
+    await atualizarPedidoFirestore(pedidoId, {
+      metodo: nomeMetodo.toLowerCase(),
+      gateway: "netshop",
+      gatewayRef: chargeId,
+      telefone: localNum,
+      atualizadoEm: new Date().toISOString(),
+    });
+
+    // Se a carteira já respondeu pago no acto (ex: confirmação rápida), liberta já
+    if (status === "paid") {
+      const txId = data.provider?.transactionID || chargeId;
+      await confirmarPedidoNoFirestore(pedidoId, txId);
+      return NextResponse.json({
+        sucesso: true,
+        pago: true,
+        mensagem: `Pagamento ${nomeMetodo} confirmado com sucesso!`,
+        pedidoId,
+        chargeId,
+      });
+    }
+
+    await atualizarPedidoFirestore(pedidoId, {
+      estado: "aguardando",
+      atualizadoEm: new Date().toISOString(),
+    });
+
+    return NextResponse.json({
+      sucesso: true,
+      mensagem: `Pedido ${nomeMetodo} enviado com sucesso. Confirma o PIN no teu telemóvel.`,
+      pedidoId,
+      chargeId,
+    });
+  } catch (err: unknown) {
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
+
+    // Na NetShop, POST /charges pode aguardar o PIN no telefone antes de responder.
+    // Se der timeout na ligação HTTP, verificamos por referência se a cobrança já foi criada.
+    if (isTimeout) {
+      const existente = await consultarCobrancaNetShop(pedidoId);
+      if (existente?.id) {
+        const st = existente.status?.toLowerCase();
+        await atualizarPedidoFirestore(pedidoId, {
+          metodo: nomeMetodo.toLowerCase(),
+          gateway: "netshop",
+          gatewayRef: existente.id,
+          telefone: localNum,
+          atualizadoEm: new Date().toISOString(),
+        });
+
+        if (st === "paid") {
+          await confirmarPedidoNoFirestore(
+            pedidoId,
+            existente.provider?.transactionID || existente.id
+          );
+          return NextResponse.json({
+            sucesso: true,
+            pago: true,
+            mensagem: `Pagamento ${nomeMetodo} confirmado com sucesso!`,
+            pedidoId,
+            chargeId: existente.id,
+          });
+        }
+
+        if (st === "failed") {
+          const motivo = traduzirErroNetShop(existente);
+          await recusarPedidoNoFirestore(pedidoId, motivo);
+          return NextResponse.json(
+            { sucesso: false, mensagem: motivo },
+            { status: 400 }
+          );
+        }
+
+        return NextResponse.json({
+          sucesso: true,
+          mensagem: `Pedido ${nomeMetodo} enviado. Digita o teu PIN no telemóvel.`,
+          pedidoId,
+          chargeId: existente.id,
+        });
+      }
+    }
+
+    console.error("[DESPERTAR] Erro NetShop:", err);
+    return NextResponse.json(
+      {
+        sucesso: false,
+        mensagem: isTimeout
+          ? `A rede ${nomeMetodo} demorou para responder. Tenta novamente.`
+          : "Erro ao contactar a gateway de pagamento.",
+      },
+      { status: isTimeout ? 504 : 502 }
+    );
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as IniciarPagamentoBody;
     const { pedidoId, telefone, valor } = body;
+    const metodo: MetodoPagamento = body.metodo === "e-mola" ? "e-mola" : "m-pesa";
 
-    // Validações básicas (não exige conta/login)
     if (!pedidoId || !telefone || !valor) {
       return NextResponse.json(
         { sucesso: false, mensagem: "Dados incompletos." },
@@ -40,107 +207,103 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Formata e valida o número Vodacom Moçambique (258 + 84/85 + 7 dígitos)
-    const digitos = telefone.replace(/\D/g, "");
-    const localNum =
-      digitos.startsWith("258") && digitos.length === 12
-        ? digitos.slice(3)
-        : digitos;
-
-    if (!/^(84|85)\d{7}$/.test(localNum)) {
+    const localNum = extrairNumeroLocal(telefone);
+    const erroNumero = validarNumeroPorMetodo(localNum, metodo);
+    if (erroNumero) {
       return NextResponse.json(
-        {
-          sucesso: false,
-          mensagem:
-            "Número inválido. Usa um número Vodacom M-Pesa iniciado por 84 ou 85 (9 dígitos).",
-        },
+        { sucesso: false, mensagem: erroNumero },
         { status: 400 }
       );
     }
 
+    // e-Mola (86/87): processado diretamente via NetShop API
+    if (metodo === "e-mola") {
+      return cobrarViaNetShop(pedidoId, localNum, "emola");
+    }
+
+    // M-Pesa (84/85): ZumboPay principal com fallback automático para NetShop em caso de falha de rede/5xx
+    const zumboCfg = getZumboPayConfig();
     const msisdn = `258${localNum}`;
 
-    // Configurações ZumboPay
-    const ZUMBOPAY_API_KEY =
-      process.env.ZUMBOPAY_API_KEY ||
-      process.env.GATEWAY_API_KEY ||
-      "zk_live_bdd5003908038e3284f64baf535f1ead0f135363791822dd";
-
-    const ZUMBOPAY_WALLET_ID =
-      process.env.ZUMBOPAY_WALLET_ID ||
-      "71ce5cbe-1131-4a8f-916a-34e8cc363de7";
-
-    const ZUMBOPAY_MERCHANT_ID =
-      process.env.ZUMBOPAY_MERCHANT_ID || "MCH_5303E8B8B7";
-
-    // Dispara a cobrança via ZumboPay STK Push com timeout seguro
-    const zumboRes = await fetch("https://zumbopay.com/api/public/v1/charges", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ZUMBOPAY_API_KEY}`,
-        "X-Merchant-Id": ZUMBOPAY_MERCHANT_ID,
-      },
-      body: JSON.stringify({
-        wallet_id: ZUMBOPAY_WALLET_ID,
-        amount: VALOR_PLANO_MT,
-        msisdn,
-        customer_name: "Cliente Despertar",
-        source_id: pedidoId,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-
-    const zumboData = (await zumboRes
-      .json()
-      .catch(() => ({}))) as ZumboPayChargeResponse;
-
-    if (!zumboRes.ok) {
-      console.error("[DESPERTAR] Erro na resposta ZumboPay:", zumboRes.status);
-      return NextResponse.json(
-        {
-          sucesso: false,
-          mensagem:
-            zumboData?.error?.message ||
-            zumboData?.message ||
-            "Não foi possível contactar o M-Pesa. Confirma o teu número Vodacom.",
+    try {
+      const zumboRes = await fetch("https://zumbopay.com/api/public/v1/charges", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${zumboCfg.apiKey}`,
+          "X-Merchant-Id": zumboCfg.merchantId,
         },
-        { status: 400 }
+        body: JSON.stringify({
+          wallet_id: zumboCfg.walletId,
+          amount: VALOR_PLANO_MT,
+          msisdn,
+          customer_name: "Cliente Despertar",
+          source_id: pedidoId,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      const zumboData = (await zumboRes
+        .json()
+        .catch(() => ({}))) as ZumboPayChargeResponse;
+
+      // Se a ZumboPay estiver fora do ar (5xx), recorre à NetShop M-Pesa automaticamente
+      if (zumboRes.status >= 500) {
+        console.warn("[DESPERTAR] ZumboPay 5xx; alternando para NetShop M-Pesa.");
+        return cobrarViaNetShop(pedidoId, localNum, "mpesa");
+      }
+
+      if (!zumboRes.ok) {
+        console.error("[DESPERTAR] Erro na resposta ZumboPay:", zumboRes.status);
+        return NextResponse.json(
+          {
+            sucesso: false,
+            mensagem:
+              zumboData?.error?.message ||
+              zumboData?.message ||
+              "Não foi possível contactar o M-Pesa. Confirma o teu número Vodacom.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const chargeId =
+        zumboData?.data?.id || zumboData?.id || `ZUMBO-${Date.now()}`;
+
+      await atualizarPedidoFirestore(pedidoId, {
+        estado: "aguardando",
+        metodo: "m-pesa",
+        gateway: "zumbopay",
+        telefone: localNum,
+        gatewayRef: chargeId,
+        atualizadoEm: new Date().toISOString(),
+      });
+
+      return NextResponse.json({
+        sucesso: true,
+        mensagem:
+          "Pedido M-Pesa enviado com sucesso. Confirma o PIN no teu telemóvel.",
+        pedidoId,
+        chargeId,
+      });
+    } catch (zumboErr) {
+      console.warn(
+        "[DESPERTAR] Falha de ligação na ZumboPay; usando NetShop como plano B:",
+        zumboErr
       );
+      return cobrarViaNetShop(pedidoId, localNum, "mpesa");
     }
-
-    // Atualiza pedido no Firestore com a referência da cobrança
-    const chargeId =
-      zumboData?.data?.id || zumboData?.id || `ZUMBO-${Date.now()}`;
-    await atualizarPedidoFirestore(pedidoId, {
-      estado: "aguardando",
-      telefone: localNum,
-      gatewayRef: chargeId,
-      atualizadoEm: new Date().toISOString(),
-    });
-
-    return NextResponse.json({
-      sucesso: true,
-      mensagem:
-        "Pedido M-Pesa enviado com sucesso. Confirma o PIN no teu telemóvel.",
-      pedidoId,
-      chargeId,
-    });
   } catch (err: unknown) {
-    const isTimeout =
-      err instanceof Error &&
-      (err.name === "TimeoutError" || err.name === "AbortError");
     console.error("[DESPERTAR] Erro no endpoint /api/pagamento/iniciar:", err);
     return NextResponse.json(
       {
         sucesso: false,
-        mensagem: isTimeout
-          ? "A rede M-Pesa demorou para responder. Tenta novamente."
-          : err instanceof Error
+        mensagem:
+          err instanceof Error
             ? err.message
             : "Erro ao processar com a gateway.",
       },
-      { status: isTimeout ? 504 : 500 }
+      { status: 500 }
     );
   }
 }

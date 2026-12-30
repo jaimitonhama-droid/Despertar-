@@ -1,33 +1,67 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  atualizarPedidoFirestore,
-  criarResultadoFirestore,
-} from "@/lib/firestore-rest";
 import crypto from "crypto";
+import {
+  getZumboPayConfig,
+  getNetShopConfig,
+  consultarCobrancaNetShop,
+  confirmarPedidoNoFirestore,
+  recusarPedidoNoFirestore,
+} from "@/lib/gateways";
 
-interface ZumboPayWebhookData {
+interface WebhookDataPayload {
   id?: string;
   transaction_id?: string;
   source_id?: string;
   reference?: string;
   status?: string;
   failure_reason?: string;
+  failed_reason?: string;
+  provider?: {
+    transactionID?: string;
+    responseDesc?: string;
+  };
 }
 
-interface ZumboPayWebhookPayload {
+interface WebhookBodyPayload {
+  id?: string;
   event?: string;
   type?: string;
   source_id?: string;
   reference?: string;
-  data?: ZumboPayWebhookData;
+  status?: string;
+  failure_reason?: string;
+  failed_reason?: string;
+  data?: WebhookDataPayload;
+}
+
+function verificarAssinaturaHmac(
+  rawBody: string,
+  signatureHeader: string,
+  secret: string
+): boolean {
+  try {
+    const cleanSig = signatureHeader.replace(/^sha256=/, "").trim();
+    const expectedSignature = crypto
+      .createHmac("sha256", secret)
+      .update(rawBody)
+      .digest("hex");
+
+    const sigBuffer = Buffer.from(cleanSig, "hex");
+    const expBuffer = Buffer.from(expectedSignature, "hex");
+
+    if (sigBuffer.length !== expBuffer.length) return false;
+    return crypto.timingSafeEqual(sigBuffer, expBuffer);
+  } catch {
+    return false;
+  }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
-    let body: ZumboPayWebhookPayload = {};
+    let body: WebhookBodyPayload = {};
     try {
-      body = JSON.parse(rawBody) as ZumboPayWebhookPayload;
+      body = JSON.parse(rawBody) as WebhookBodyPayload;
     } catch {
       return NextResponse.json(
         { erro: "Payload JSON inválido." },
@@ -35,56 +69,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const secret =
-      process.env.ZUMBOPAY_WEBHOOK_SECRET ||
-      process.env.GATEWAY_WEBHOOK_SECRET ||
-      "whsec_a8de5d399b8f536754b5a2399fab43dfccca21dfd2671d0f";
+    const netshopSig = req.headers.get("x-netshop-signature") || "";
+    const zumboSig =
+      req.headers.get("x-zumbopay-signature") ||
+      req.headers.get("x-webhook-signature") ||
+      req.headers.get("x-signature") ||
+      "";
 
-    // Validação de assinatura HMAC da ZumboPay quando o cabeçalho é enviado
-    if (secret) {
-      const signatureHeader =
-        req.headers.get("x-zumbopay-signature") ||
-        req.headers.get("x-webhook-signature") ||
-        req.headers.get("x-signature") ||
-        "";
+    const netshopCfg = getNetShopConfig();
+    const zumboCfg = getZumboPayConfig();
 
-      if (signatureHeader) {
-        try {
-          const cleanSig = signatureHeader.replace(/^sha256=/, "").trim();
-          const expectedSignature = crypto
-            .createHmac("sha256", secret)
-            .update(rawBody)
-            .digest("hex");
+    const event = body.event || body.type || "";
+    const isNetShopPayload =
+      Boolean(netshopSig) ||
+      event.startsWith("charge.") ||
+      String(body.id || body.data?.id || "").startsWith("ch_");
 
-          const sigBuffer = Buffer.from(cleanSig, "hex");
-          const expBuffer = Buffer.from(expectedSignature, "hex");
-
-          if (
-            sigBuffer.length !== expBuffer.length ||
-            !crypto.timingSafeEqual(sigBuffer, expBuffer)
-          ) {
-            console.warn(
-              "[DESPERTAR Webhook] Assinatura HMAC inválida recebida."
-            );
-            return NextResponse.json(
-              { erro: "Assinatura inválida." },
-              { status: 401 }
-            );
-          }
-        } catch (sigErr) {
-          console.warn(
-            "[DESPERTAR Webhook] Erro ao comparar assinaturas:",
-            sigErr
-          );
-        }
+    // Valida assinatura HMAC quando configurada
+    if (isNetShopPayload && netshopSig && netshopCfg.webhookSecret) {
+      if (
+        !verificarAssinaturaHmac(rawBody, netshopSig, netshopCfg.webhookSecret)
+      ) {
+        console.warn("[DESPERTAR Webhook] Assinatura NetShop inválida.");
+        return NextResponse.json(
+          { erro: "Assinatura inválida." },
+          { status: 401 }
+        );
+      }
+    } else if (!isNetShopPayload && zumboSig && zumboCfg.webhookSecret) {
+      if (!verificarAssinaturaHmac(rawBody, zumboSig, zumboCfg.webhookSecret)) {
+        console.warn("[DESPERTAR Webhook] Assinatura ZumboPay inválida.");
+        return NextResponse.json(
+          { erro: "Assinatura inválida." },
+          { status: 401 }
+        );
       }
     }
 
-    // Extrai evento e dados (ZumboPay envia { event: "payment.succeeded", data: {...} })
-    const event = body.event || body.type || "";
-    const data: ZumboPayWebhookData = body.data || body;
-
-    // Identifica o ID do pedido que foi enviado em source_id ou reference
+    const data: WebhookDataPayload = body.data || body;
     const pedidoId =
       data.source_id ||
       data.reference ||
@@ -96,49 +118,78 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ recebido: true, nota: "Sem pedidoId" });
     }
 
-    const statusUpper = data.status?.toUpperCase() || "";
-    const isSuccess =
-      event === "payment.succeeded" ||
-      event === "charge.succeeded" ||
-      statusUpper === "SUCCEEDED" ||
-      statusUpper === "SUCCESS" ||
-      statusUpper === "COMPLETED";
+    // Se for webhook da NetShop sem segredo HMAC configurado, confirma a veracidade na API NetShop
+    let statusVerificado = data.status?.toUpperCase() || "";
+    let transacaoId =
+      data.provider?.transactionID ||
+      data.id ||
+      data.transaction_id ||
+      `TX-${Date.now()}`;
+    let motivoFalha =
+      data.failed_reason ||
+      data.failure_reason ||
+      data.provider?.responseDesc ||
+      "Transação não concluída";
 
-    const isFailed =
-      event === "payment.failed" ||
-      statusUpper === "FAILED" ||
-      statusUpper === "CANCELLED" ||
-      statusUpper === "EXPIRED";
+    let reconciliadoNetShop = false;
+
+    if (isNetShopPayload && (!netshopCfg.webhookSecret || !netshopSig)) {
+      const consulta =
+        (await consultarCobrancaNetShop(String(data.id || pedidoId))) ||
+        (data.id && data.id !== pedidoId
+          ? await consultarCobrancaNetShop(pedidoId)
+          : null);
+
+      if (!consulta?.status) {
+        console.warn(
+          "[DESPERTAR Webhook] Cobrança NetShop não confirmada na API; ignorado."
+        );
+        return NextResponse.json({
+          recebido: true,
+          nota: "Não confirmado na API NetShop",
+        });
+      }
+
+      reconciliadoNetShop = true;
+      statusVerificado = consulta.status.toUpperCase();
+      transacaoId =
+        consulta.provider?.transactionID || consulta.id || transacaoId;
+      motivoFalha =
+        consulta.failed_reason ||
+        consulta.provider?.responseDesc ||
+        motivoFalha;
+    }
+
+    const isSuccess = reconciliadoNetShop
+      ? statusVerificado === "PAID" ||
+        statusVerificado === "SUCCEEDED" ||
+        statusVerificado === "SUCCESS" ||
+        statusVerificado === "COMPLETED"
+      : event === "payment.succeeded" ||
+        event === "charge.succeeded" ||
+        event === "charge.paid" ||
+        statusVerificado === "PAID" ||
+        statusVerificado === "SUCCEEDED" ||
+        statusVerificado === "SUCCESS" ||
+        statusVerificado === "COMPLETED";
+
+    const isFailed = reconciliadoNetShop
+      ? statusVerificado === "FAILED" ||
+        statusVerificado === "CANCELLED" ||
+        statusVerificado === "EXPIRED"
+      : event === "payment.failed" ||
+        event === "charge.failed" ||
+        statusVerificado === "FAILED" ||
+        statusVerificado === "CANCELLED" ||
+        statusVerificado === "EXPIRED";
 
     if (isSuccess) {
-      const transacaoId =
-        data.id || data.transaction_id || `TX-${Date.now()}`;
-
-      // Atualiza o pedido no Firestore para "confirmado"
-      await atualizarPedidoFirestore(pedidoId, {
-        estado: "confirmado",
-        transacaoId,
-        confirmadoEm: new Date().toISOString(),
-        atualizadoEm: new Date().toISOString(),
-      });
-
-      // Cria o resultado (apenas se ainda não existir) para desbloqueio imediato
-      await criarResultadoFirestore(pedidoId, {
-        pedidoId,
-        diasConcluidos: [],
-        geradoEm: new Date().toISOString(),
-      });
-
+      await confirmarPedidoNoFirestore(pedidoId, transacaoId);
       console.log(
         `[DESPERTAR Webhook] Pagamento confirmado para pedido: ${pedidoId}`
       );
     } else if (isFailed) {
-      await atualizarPedidoFirestore(pedidoId, {
-        estado: "recusado",
-        motivoRecusa:
-          data.failure_reason || "Transação não concluída no M-Pesa",
-        atualizadoEm: new Date().toISOString(),
-      });
+      await recusarPedidoNoFirestore(pedidoId, motivoFalha);
       console.log(
         `[DESPERTAR Webhook] Pagamento recusado para pedido: ${pedidoId}`
       );
@@ -157,7 +208,7 @@ export async function POST(req: NextRequest) {
 export async function GET() {
   return NextResponse.json({
     status: "online",
-    servico: "DESPERTAR ZumboPay Webhook",
+    servico: "DESPERTAR Webhooks (ZumboPay + NetShop)",
     timestamp: new Date().toISOString(),
   });
 }
