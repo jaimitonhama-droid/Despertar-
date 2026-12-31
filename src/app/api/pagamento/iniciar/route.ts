@@ -77,6 +77,17 @@ async function cobrarViaNetShop(
       signal: AbortSignal.timeout(15000),
     });
 
+    if (netshopRes.status >= 500) {
+      const msg =
+        metodoApi === "emola"
+          ? "O serviço e-Mola (NetShop) está temporariamente indisponível. Tenta novamente em minutos ou paga via M-Pesa."
+          : "O serviço M-Pesa está temporariamente indisponível. Tenta novamente em minutos.";
+      console.error(
+        `[DESPERTAR] NetShop indisponível (HTTP ${netshopRes.status})`
+      );
+      return NextResponse.json({ sucesso: false, mensagem: msg }, { status: 502 });
+    }
+
     const data = (await netshopRes
       .json()
       .catch(() => ({}))) as NetShopChargeResult;

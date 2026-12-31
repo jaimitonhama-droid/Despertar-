@@ -184,10 +184,15 @@ export default function PagamentoPage() {
 
       router.push(`/verificando?pedido=${pedidoRef.id}&metodo=${metodo}`);
     } catch (err: unknown) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : `Erro inesperado ao conectar ao ${cfg.nome}.`;
+      const msg = /missing or insufficient permissions|permission-denied/i.test(
+        rawMsg
+      )
+        ? "Bloqueio de permissão no Firebase (Firestore): ativa as regras das coleções 'pedidos' e 'resultados'."
+        : rawMsg;
       setErro(msg);
       setEstado("idle");
     }
