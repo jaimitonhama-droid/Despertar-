@@ -3,6 +3,15 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Categoria, Pergunta } from "@/types";
+import { analisarRespostas } from "@/data/engine";
+
+const ETAPAS_DIAGNOSTICO = [
+  "A analisar as tuas 7 respostas...",
+  "A identificar o nível do teu padrão...",
+  "A preparar o teu plano de 7 dias...",
+];
+
+const PROGRESSO_ETAPAS = [33, 68, 95, 100];
 
 export default function QuestionarioPage() {
   const router = useRouter();
@@ -14,6 +23,8 @@ export default function QuestionarioPage() {
   );
   const [loading, setLoading] = useState(true);
   const [animating, setAnimating] = useState(false);
+  const [processandoDiagnostico, setProcessandoDiagnostico] = useState(false);
+  const [etapaDiagnostico, setEtapaDiagnostico] = useState(0);
 
   useEffect(() => {
     const categoriaId = sessionStorage.getItem("categoriaId");
@@ -47,6 +58,24 @@ export default function QuestionarioPage() {
       })
       .catch(() => router.replace("/escolha"));
   }, [router]);
+
+  useEffect(() => {
+    if (!processandoDiagnostico) return;
+
+    router.prefetch("/pagamento");
+
+    const t1 = setTimeout(() => setEtapaDiagnostico(1), 950);
+    const t2 = setTimeout(() => setEtapaDiagnostico(2), 1950);
+    const t3 = setTimeout(() => setEtapaDiagnostico(3), 2850);
+    const tRedirect = setTimeout(() => router.push("/pagamento"), 3350);
+
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      clearTimeout(tRedirect);
+    };
+  }, [processandoDiagnostico, router]);
 
   if (loading || !categoria) {
     return (
@@ -96,14 +125,21 @@ export default function QuestionarioPage() {
         sessionStorage.setItem("perguntaActual", prox.toString());
         setRespostaSelecionada(respostas[prox] || null);
       } else {
+        const nivel = analisarRespostas(categoria.id, respostas);
         sessionStorage.setItem("completado", "true");
-        router.push("/pagamento");
+        sessionStorage.setItem("nivelDiagnostico", nivel);
+        setEtapaDiagnostico(0);
+        setProcessandoDiagnostico(true);
       }
       setAnimating(false);
     }, 250);
   };
 
   const handleVoltar = () => {
+    if (processandoDiagnostico) {
+      setProcessandoDiagnostico(false);
+      return;
+    }
     if (perguntaActual === 1) router.push("/escolha");
     else {
       const ant = perguntaActual - 1;
@@ -112,6 +148,258 @@ export default function QuestionarioPage() {
       setRespostaSelecionada(respostas[ant] || null);
     }
   };
+
+  if (processandoDiagnostico) {
+    const concluido = etapaDiagnostico >= 3;
+    const percentual =
+      PROGRESSO_ETAPAS[
+        Math.min(etapaDiagnostico, PROGRESSO_ETAPAS.length - 1)
+      ];
+
+    return (
+      <main
+        style={{
+          minHeight: "100dvh",
+          background: "linear-gradient(135deg, #0A0F1E 0%, #101B32 100%)",
+          fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+          color: "white",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        <header
+          style={{
+            padding: "16px 20px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            borderBottom: "1px solid rgba(255,255,255,0.06)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span style={{ fontSize: "18px" }}>🌅</span>
+            <span
+              style={{
+                fontWeight: 800,
+                color: "#F4C542",
+                fontSize: "14px",
+                letterSpacing: "1.5px",
+              }}
+            >
+              DESPERTAR
+            </span>
+          </div>
+          <span style={{ fontSize: "12px", color: "rgba(255,255,255,0.5)" }}>
+            {categoria.emoji} {categoria.titulo}
+          </span>
+        </header>
+
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "24px 18px",
+          }}
+        >
+          <div
+            style={{
+              maxWidth: "380px",
+              width: "100%",
+              background: "rgba(255,255,255,0.04)",
+              border: concluido
+                ? "1px solid rgba(16,185,129,0.35)"
+                : "1px solid rgba(244,197,66,0.22)",
+              borderRadius: "20px",
+              padding: "28px 22px",
+              textAlign: "center",
+              transition: "border-color 0.3s",
+            }}
+          >
+            {/* INDICADOR ANIMADO */}
+            <div
+              style={{
+                width: "60px",
+                height: "60px",
+                margin: "0 auto 18px",
+                position: "relative",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {concluido ? (
+                <div
+                  style={{
+                    width: "60px",
+                    height: "60px",
+                    borderRadius: "50%",
+                    background: "rgba(16,185,129,0.16)",
+                    border: "2px solid #10B981",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "26px",
+                    color: "#10B981",
+                    fontWeight: 900,
+                    boxShadow: "0 0 24px rgba(16,185,129,0.35)",
+                  }}
+                >
+                  ✓
+                </div>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      borderRadius: "50%",
+                      border: "3px solid rgba(244,197,66,0.16)",
+                      borderTopColor: "#F4C542",
+                      animation: "despertarSpin 0.9s linear infinite",
+                    }}
+                  />
+                  <span style={{ fontSize: "24px" }}>{categoria.emoji}</span>
+                </>
+              )}
+            </div>
+
+            <h1
+              style={{
+                fontSize: "19px",
+                fontWeight: 900,
+                margin: "0 0 6px",
+                color: concluido ? "#10B981" : "white",
+                transition: "color 0.25s",
+              }}
+            >
+              {concluido
+                ? "Diagnóstico pronto!"
+                : "A processar o teu diagnóstico..."}
+            </h1>
+
+            <p
+              style={{
+                fontSize: "12.5px",
+                color: "rgba(255,255,255,0.55)",
+                margin: "0 0 18px",
+              }}
+            >
+              {concluido
+                ? "A abrir o teu plano personalizado..."
+                : "Com base nas tuas 7 respostas"}
+            </p>
+
+            {/* BARRA DE PROGRESSO */}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: "11px",
+                marginBottom: "6px",
+              }}
+            >
+              <span style={{ color: "rgba(255,255,255,0.5)" }}>Progresso</span>
+              <span
+                style={{
+                  color: concluido ? "#10B981" : "#F4C542",
+                  fontWeight: 800,
+                }}
+              >
+                {percentual}%
+              </span>
+            </div>
+            <div
+              style={{
+                height: "6px",
+                background: "rgba(255,255,255,0.08)",
+                borderRadius: "100px",
+                overflow: "hidden",
+                marginBottom: "20px",
+              }}
+            >
+              <div
+                style={{
+                  height: "100%",
+                  width: `${percentual}%`,
+                  background: concluido ? "#10B981" : "#F4C542",
+                  borderRadius: "100px",
+                  transition: "width 0.55s cubic-bezier(0.4,0,0.2,1), background 0.25s",
+                  boxShadow: concluido
+                    ? "0 0 12px rgba(16,185,129,0.5)"
+                    : "0 0 12px rgba(244,197,66,0.45)",
+                }}
+              />
+            </div>
+
+            {/* LISTA DE 3 ETAPAS LIMPAS */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+                textAlign: "left",
+                background: "rgba(0,0,0,0.22)",
+                borderRadius: "14px",
+                padding: "14px",
+              }}
+            >
+              {ETAPAS_DIAGNOSTICO.map((texto, idx) => {
+                const feita = etapaDiagnostico > idx;
+                const atual = etapaDiagnostico === idx;
+                return (
+                  <div
+                    key={texto}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "10px",
+                      fontSize: "12.5px",
+                      color: feita
+                        ? "#10B981"
+                        : atual
+                          ? "white"
+                          : "rgba(255,255,255,0.35)",
+                      fontWeight: atual || feita ? 600 : 400,
+                      transition: "color 0.25s",
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: "18px",
+                        height: "18px",
+                        borderRadius: "50%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "11px",
+                        fontWeight: 900,
+                        flexShrink: 0,
+                        background: feita
+                          ? "rgba(16,185,129,0.18)"
+                          : atual
+                            ? "rgba(244,197,66,0.2)"
+                            : "rgba(255,255,255,0.06)",
+                        color: feita
+                          ? "#10B981"
+                          : atual
+                            ? "#F4C542"
+                            : "rgba(255,255,255,0.3)",
+                      }}
+                    >
+                      {feita ? "✓" : atual ? "•" : idx + 1}
+                    </span>
+                    <span>{texto}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main

@@ -3,7 +3,14 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { CATEGORIAS } from "@/data/engine";
+import { CATEGORIAS, analisarRespostas } from "@/data/engine";
+
+const NIVEL_RESUMO: Record<string, string> = {
+  leve: "Padrão Leve detetado",
+  moderado: "Padrão Moderado detetado",
+  grave: "Padrão Forte detetado",
+  severo: "Padrão Crítico detetado",
+};
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 
@@ -65,6 +72,7 @@ function normalizarNumeroLocal(raw: string): string {
 export default function PagamentoPage() {
   const router = useRouter();
   const [categoriaId, setCategoriaId] = useState("");
+  const [nivelDiagnostico, setNivelDiagnostico] = useState("");
   const [metodo, setMetodo] = useState<MetodoLocal>("m-pesa");
   const [telefone, setTelefone] = useState("");
   const [focado, setFocado] = useState(false);
@@ -86,8 +94,21 @@ export default function PagamentoPage() {
       return;
     }
 
+    let nivelCalculado = sessionStorage.getItem("nivelDiagnostico") || "";
+    if (!nivelCalculado) {
+      try {
+        const resps = JSON.parse(sessionStorage.getItem("respostas") || "{}");
+        if (Object.keys(resps).length > 0) {
+          nivelCalculado = analisarRespostas(id, resps);
+        }
+      } catch {
+        nivelCalculado = "";
+      }
+    }
+
     queueMicrotask(() => {
       setCategoriaId(id);
+      setNivelDiagnostico(nivelCalculado);
     });
 
     const timer = setInterval(() => {
@@ -279,7 +300,7 @@ export default function PagamentoPage() {
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              marginBottom: "12px",
+              marginBottom: nivelDiagnostico ? "6px" : "12px",
             }}
           >
             <h2
@@ -295,6 +316,26 @@ export default function PagamentoPage() {
             </h2>
             <span style={{ fontSize: "16px" }}>{catInfo?.emoji}</span>
           </div>
+
+          {nivelDiagnostico && (
+            <div style={{ marginBottom: "10px" }}>
+              <span
+                style={{
+                  display: "inline-block",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  color: "#F4C542",
+                  background: "rgba(244,197,66,0.12)",
+                  border: "1px solid rgba(244,197,66,0.25)",
+                  borderRadius: "100px",
+                  padding: "2px 9px",
+                }}
+              >
+                ✓ Diagnóstico pronto ·{" "}
+                {NIVEL_RESUMO[nivelDiagnostico] || "Plano personalizado"}
+              </span>
+            </div>
+          )}
 
           <div
             style={{

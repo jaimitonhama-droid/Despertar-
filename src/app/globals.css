@@ -26,3 +26,12 @@ button {
   user-select: none;
   -webkit-user-select: none;
 }
+
+@keyframes despertarSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
